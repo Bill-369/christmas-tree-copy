@@ -1,5 +1,5 @@
 import { useState, useMemo, useRef, useEffect, Suspense } from 'react';
-import { Canvas, useFrame, extend } from '@react-three/fiber';
+import { Canvas, useFrame, extend, useThree } from '@react-three/fiber';
 import {
   OrbitControls,
   Environment,
@@ -124,8 +124,19 @@ const Foliage = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
 };
 
 // --- Component: Photo Ornaments (Double-Sided Polaroid) ---
-const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
+const PhotoOrnaments = ({
+  state,
+  selectedPhotoIndex,
+  pinchPoint,
+  onPhotoSelect
+}: {
+  state: 'CHAOS' | 'FORMED';
+  selectedPhotoIndex: number | null;
+  pinchPoint: { x: number; y: number } | null;
+  onPhotoSelect: (index: number) => void;
+}) => {
   const textures = useTexture(CONFIG.photos.body);
+  const { camera } = useThree();
   const count = CONFIG.counts.ornaments;
   const groupRef = useRef<THREE.Group>(null);
 
@@ -166,6 +177,23 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
     });
   }, [textures, count]);
 
+  // Pinch selection: cast a ray from the mirrored camera-hand position into the photo gallery.
+  useEffect(() => {
+    if (!pinchPoint || !groupRef.current) return;
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2(pinchPoint.x * 2 - 1, 1 - pinchPoint.y * 2);
+    raycaster.setFromCamera(pointer, camera);
+    const intersections = raycaster.intersectObjects(groupRef.current.children, true);
+    if (intersections.length === 0) return;
+
+    let photoGroup: THREE.Object3D = intersections[0].object;
+    while (photoGroup.parent && photoGroup.parent !== groupRef.current) {
+      photoGroup = photoGroup.parent;
+    }
+    const photoIndex = groupRef.current.children.indexOf(photoGroup);
+    if (photoIndex >= 0) onPhotoSelect(photoIndex);
+  }, [pinchPoint, camera, onPhotoSelect]);
+
   useFrame((stateObj, delta) => {
     if (!groupRef.current) return;
     const isFormed = state === 'FORMED';
@@ -173,12 +201,22 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
 
     groupRef.current.children.forEach((group, i) => {
       const objData = data[i];
-      const target = isFormed ? objData.targetPos : objData.chaosPos;
+      const isSelected = selectedPhotoIndex === i;
+      const target = isSelected
+        ? new THREE.Vector3(0, 6, 28)
+        : (isFormed ? objData.targetPos : objData.chaosPos);
 
-      objData.currentPos.lerp(target, delta * (isFormed ? 0.8 * objData.weight : 0.5));
+      objData.currentPos.lerp(target, delta * (isSelected ? 4 : (isFormed ? 0.8 * objData.weight : 0.5)));
       group.position.copy(objData.currentPos);
 
-      if (isFormed) {
+      const targetScale = objData.scale * (isSelected ? 3.2 : 1);
+      group.scale.setScalar(MathUtils.damp(group.scale.x, targetScale, 5, delta));
+
+      if (isSelected) {
+         group.rotation.x = MathUtils.damp(group.rotation.x, 0, 5, delta);
+         group.rotation.y = MathUtils.damp(group.rotation.y, 0, 5, delta);
+         group.rotation.z = MathUtils.damp(group.rotation.z, 0, 5, delta);
+      } else if (isFormed) {
          const targetLookPos = new THREE.Vector3(group.position.x * 2, group.position.y + 0.5, group.position.z * 2);
          group.lookAt(targetLookPos);
 
@@ -210,7 +248,14 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
               />
             </mesh>
             <mesh geometry={borderGeometry} position={[0, -0.15, -0.01]}>
-              <meshStandardMaterial color={obj.borderColor} roughness={0.9} metalness={0} side={THREE.FrontSide} />
+              <meshStandardMaterial
+                color={selectedPhotoIndex === i ? CONFIG.colors.gold : obj.borderColor}
+                emissive={selectedPhotoIndex === i ? CONFIG.colors.gold : '#000000'}
+                emissiveIntensity={selectedPhotoIndex === i ? 0.8 : 0}
+                roughness={0.9}
+                metalness={0}
+                side={THREE.FrontSide}
+              />
             </mesh>
           </group>
           {/* 背面 */}
@@ -224,7 +269,14 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
               />
             </mesh>
             <mesh geometry={borderGeometry} position={[0, -0.15, -0.01]}>
-              <meshStandardMaterial color={obj.borderColor} roughness={0.9} metalness={0} side={THREE.FrontSide} />
+              <meshStandardMaterial
+                color={selectedPhotoIndex === i ? CONFIG.colors.gold : obj.borderColor}
+                emissive={selectedPhotoIndex === i ? CONFIG.colors.gold : '#000000'}
+                emissiveIntensity={selectedPhotoIndex === i ? 0.8 : 0}
+                roughness={0.9}
+                metalness={0}
+                side={THREE.FrontSide}
+              />
             </mesh>
           </group>
         </group>
@@ -380,19 +432,36 @@ const TopStar = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
 };
 
 // --- Main Scene Experience ---
-const Experience = ({ sceneState, rotationSpeed }: { sceneState: 'CHAOS' | 'FORMED', rotationSpeed: number }) => {
+const Experience = ({
+  sceneState,
+  rotationSpeed,
+  tiltOffset,
+  selectedPhotoIndex,
+  pinchPoint,
+  onPhotoSelect
+}: {
+  sceneState: 'CHAOS' | 'FORMED';
+  rotationSpeed: number;
+  tiltOffset: number;
+  selectedPhotoIndex: number | null;
+  pinchPoint: { x: number; y: number } | null;
+  onPhotoSelect: (index: number) => void;
+}) => {
   const controlsRef = useRef<any>(null);
-  useFrame(() => {
+  useFrame((_, delta) => {
     if (controlsRef.current) {
-      controlsRef.current.setAzimuthalAngle(controlsRef.current.getAzimuthalAngle() + rotationSpeed);
-      controlsRef.current.update();
+      const controls = controlsRef.current;
+      controls.setAzimuthalAngle(controls.getAzimuthalAngle() + rotationSpeed);
+      const targetPolar = MathUtils.clamp(Math.PI / 2 - 0.12 + tiltOffset, 0.65, 2.35);
+      controls.setPolarAngle(MathUtils.damp(controls.getPolarAngle(), targetPolar, 3, delta));
+      controls.update();
     }
   });
 
   return (
     <>
       <PerspectiveCamera makeDefault position={[0, 8, 60]} fov={45} />
-      <OrbitControls ref={controlsRef} enablePan={false} enableZoom={true} minDistance={30} maxDistance={120} autoRotate={rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} maxPolarAngle={Math.PI / 1.7} />
+      <OrbitControls ref={controlsRef} enablePan={false} enableZoom={true} minDistance={30} maxDistance={120} autoRotate={rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} minPolarAngle={0.65} maxPolarAngle={2.35} />
 
       <color attach="background" args={['#000300']} />
       <Stars radius={100} depth={50} count={5000} factor={4} saturation={0} fade speed={1} />
@@ -406,7 +475,12 @@ const Experience = ({ sceneState, rotationSpeed }: { sceneState: 'CHAOS' | 'FORM
       <group position={[0, -6, 0]}>
         <Foliage state={sceneState} />
         <Suspense fallback={null}>
-           <PhotoOrnaments state={sceneState} />
+           <PhotoOrnaments
+             state={sceneState}
+             selectedPhotoIndex={selectedPhotoIndex}
+             pinchPoint={pinchPoint}
+             onPhotoSelect={onPhotoSelect}
+           />
            <ChristmasElements state={sceneState} />
            <FairyLights state={sceneState} />
            <TopStar state={sceneState} />
@@ -424,13 +498,16 @@ const Experience = ({ sceneState, rotationSpeed }: { sceneState: 'CHAOS' | 'FORM
 
 // --- Gesture Controller ---
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const GestureController = ({ onGesture, onMove, onStatus, debugMode }: any) => {
+const GestureController = ({ onGesture, onMove, onTilt, onPinch, onSpecialGesture, onStatus, debugMode }: any) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     let gestureRecognizer: GestureRecognizer;
     let requestRef: number;
+    let stream: MediaStream | null = null;
+    let wasPinching = false;
+    let lastSpecialGesture = '';
 
     const setup = async () => {
       onStatus("DOWNLOADING AI...");
@@ -446,10 +523,10 @@ const GestureController = ({ onGesture, onMove, onStatus, debugMode }: any) => {
         });
         onStatus("REQUESTING CAMERA...");
         if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+          stream = await navigator.mediaDevices.getUserMedia({ video: true });
           if (videoRef.current) {
             videoRef.current.srcObject = stream;
-            videoRef.current.play();
+            await videoRef.current.play();
             onStatus("AI READY: SHOW HAND");
             predictWebcam();
           }
@@ -476,24 +553,69 @@ const GestureController = ({ onGesture, onMove, onStatus, debugMode }: any) => {
                 }
             } else if (ctx && !debugMode) ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
 
-            if (results.gestures.length > 0) {
-              const name = results.gestures[0][0].categoryName; const score = results.gestures[0][0].score;
-              if (score > 0.4) {
-                 if (name === "Open_Palm") onGesture("CHAOS"); if (name === "Closed_Fist") onGesture("FORMED");
-                 if (debugMode) onStatus(`DETECTED: ${name}`);
+            const landmarks = results.landmarks?.[0];
+            const category = results.gestures?.[0]?.[0];
+
+            if (category && category.score > 0.4) {
+              const name = category.categoryName;
+              if (name === "Open_Palm") onGesture("CHAOS");
+              if (name === "Closed_Fist") onGesture("FORMED");
+
+              if (name === "Victory" || name === "ILoveYou") {
+                if (name !== lastSpecialGesture) {
+                  onSpecialGesture(name === "Victory" ? "FIREWORKS" : "HEARTS");
+                  onStatus(name === "Victory" ? "GESTURE: GOLDEN FIREWORKS" : "GESTURE: LOVE PARTICLES");
+                  lastSpecialGesture = name;
+                }
+              } else {
+                lastSpecialGesture = '';
               }
-              if (results.landmarks.length > 0) {
-                const speed = (0.5 - results.landmarks[0][0].x) * 0.15;
-                onMove(Math.abs(speed) > 0.01 ? speed : 0);
+
+              if (debugMode) onStatus("DETECTED: " + name);
+            } else {
+              lastSpecialGesture = '';
+            }
+
+            if (landmarks && landmarks.length > 0) {
+              const wrist = landmarks[0];
+              const thumbTip = landmarks[4];
+              const indexTip = landmarks[8];
+              const middleMcp = landmarks[9];
+              const palmScale = Math.hypot(middleMcp.x - wrist.x, middleMcp.y - wrist.y);
+              const pinchDistance = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y);
+              const isPinching = palmScale > 0 && pinchDistance / palmScale < 0.36;
+
+              if (isPinching && !wasPinching) {
+                onPinch({
+                  x: Math.max(0, Math.min(1, 1 - (thumbTip.x + indexTip.x) / 2)),
+                  y: Math.max(0, Math.min(1, (thumbTip.y + indexTip.y) / 2))
+                });
+                onStatus("PINCH: TRY SELECTING A PHOTO");
               }
-            } else { onMove(0); if (debugMode) onStatus("AI READY: NO HAND"); }
+              wasPinching = isPinching;
+
+              const speed = (0.5 - wrist.x) * 0.15;
+              onMove(Math.abs(speed) > 0.01 ? speed : 0);
+              const vertical = (0.5 - wrist.y) * 0.55;
+              onTilt(Math.abs(vertical) > 0.035 ? vertical : 0);
+            } else {
+              wasPinching = false;
+              onMove(0);
+              onTilt(0);
+              if (debugMode) onStatus("AI READY: NO HAND");
+            }
         }
         requestRef = requestAnimationFrame(predictWebcam);
       }
     };
     setup();
-    return () => cancelAnimationFrame(requestRef);
-  }, [onGesture, onMove, onStatus, debugMode]);
+    return () => {
+      cancelAnimationFrame(requestRef);
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      if (gestureRecognizer) gestureRecognizer.close();
+      if (videoRef.current) videoRef.current.srcObject = null;
+    };
+  }, [onGesture, onMove, onTilt, onPinch, onSpecialGesture, onStatus, debugMode]);
 
   return (
     <>
@@ -503,21 +625,88 @@ const GestureController = ({ onGesture, onMove, onStatus, debugMode }: any) => {
   );
 };
 
+
+const GestureEffectOverlay = ({ type }: { type: 'FIREWORKS' | 'HEARTS' | null }) => {
+  const particles = useMemo(() => {
+    const symbols = type === 'FIREWORKS'
+      ? ['✦', '✧', '✨', '★', '✷']
+      : ['💛', '♡', '♥', '💖'];
+    return Array.from({ length: 28 }, (_, i) => {
+      const angle = (i / 28) * Math.PI * 2;
+      const distance = 90 + ((i * 31) % 180);
+      return {
+        dx: (Math.cos(angle) * distance) + 'px',
+        dy: (Math.sin(angle) * distance) + 'px',
+        delay: ((i % 8) * 0.025) + 's',
+        symbol: symbols[i % symbols.length],
+        size: 18 + (i % 4) * 7
+      };
+    });
+  }, [type]);
+
+  if (!type) return null;
+  return (
+    <div aria-hidden="true" style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 20, overflow: 'hidden' }}>
+      <style>{'@keyframes gesture-burst{0%{transform:translate(-50%,-50%) scale(.25);opacity:0}12%{opacity:1}100%{transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(1.15);opacity:0}}'}</style>
+      {particles.map((particle, i) => {
+        const particleStyle: any = {
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          fontSize: particle.size + 'px',
+          color: type === 'FIREWORKS' ? '#FFD700' : '#FF9ECF',
+          textShadow: '0 0 18px currentColor',
+          animation: 'gesture-burst 1.55s ' + particle.delay + ' ease-out forwards',
+          '--dx': particle.dx,
+          '--dy': particle.dy
+        };
+        return <span key={i} style={particleStyle}>{particle.symbol}</span>;
+      })}
+    </div>
+  );
+};
+
 // --- App Entry ---
 export default function GrandTreeApp() {
   const [sceneState, setSceneState] = useState<'CHAOS' | 'FORMED'>('CHAOS');
   const [rotationSpeed, setRotationSpeed] = useState(0);
   const [aiStatus, setAiStatus] = useState("INITIALIZING...");
   const [debugMode, setDebugMode] = useState(false);
+  const [tiltOffset, setTiltOffset] = useState(0);
+  const [pinchPoint, setPinchPoint] = useState<{ x: number; y: number } | null>(null);
+  const [selectedPhotoIndex, setSelectedPhotoIndex] = useState<number | null>(null);
+  const [specialEffect, setSpecialEffect] = useState<'FIREWORKS' | 'HEARTS' | null>(null);
+
+  useEffect(() => {
+    if (!specialEffect) return;
+    const timer = window.setTimeout(() => setSpecialEffect(null), 1700);
+    return () => window.clearTimeout(timer);
+  }, [specialEffect]);
 
   return (
     <div style={{ width: '100vw', height: '100vh', backgroundColor: '#000', position: 'relative', overflow: 'hidden' }}>
       <div style={{ width: '100%', height: '100%', position: 'absolute', top: 0, left: 0, zIndex: 1 }}>
         <Canvas dpr={[1, 2]} gl={{ toneMapping: THREE.ReinhardToneMapping }} shadows>
-            <Experience sceneState={sceneState} rotationSpeed={rotationSpeed} />
+            <Experience
+              sceneState={sceneState}
+              rotationSpeed={rotationSpeed}
+              tiltOffset={tiltOffset}
+              selectedPhotoIndex={selectedPhotoIndex}
+              pinchPoint={pinchPoint}
+              onPhotoSelect={setSelectedPhotoIndex}
+            />
         </Canvas>
       </div>
-      <GestureController onGesture={setSceneState} onMove={setRotationSpeed} onStatus={setAiStatus} debugMode={debugMode} />
+      <GestureController
+        onGesture={setSceneState}
+        onMove={setRotationSpeed}
+        onTilt={setTiltOffset}
+        onPinch={setPinchPoint}
+        onSpecialGesture={setSpecialEffect}
+        onStatus={setAiStatus}
+        debugMode={debugMode}
+      />
+      <GestureEffectOverlay type={specialEffect} />
 
       {/* UI - Stats */}
       <div style={{ position: 'absolute', bottom: '30px', left: '40px', color: '#888', zIndex: 10, fontFamily: 'sans-serif', userSelect: 'none' }}>
@@ -533,6 +722,18 @@ export default function GrandTreeApp() {
             {(CONFIG.counts.foliage / 1000).toFixed(0)}K <span style={{ fontSize: '10px', color: '#555', fontWeight: 'normal' }}>EMERALD NEEDLES</span>
           </p>
         </div>
+      </div>
+
+      {selectedPhotoIndex !== null && (
+        <div style={{ position: 'absolute', top: '58px', left: '50%', transform: 'translateX(-50%)', zIndex: 12, display: 'flex', alignItems: 'center', gap: '14px', padding: '10px 16px', color: '#FFD700', background: 'rgba(0,0,0,0.72)', border: '1px solid rgba(255,215,0,0.55)', borderRadius: '999px', fontFamily: 'sans-serif', fontSize: '11px', letterSpacing: '1.5px', backdropFilter: 'blur(8px)' }}>
+          <span>MEMORY #{selectedPhotoIndex + 1} IN FOCUS</span>
+          <button onClick={() => setSelectedPhotoIndex(null)} style={{ border: '1px solid rgba(255,215,0,0.5)', borderRadius: '999px', padding: '6px 10px', color: '#FFD700', background: 'transparent', cursor: 'pointer' }}>RELEASE PHOTO ✕</button>
+        </div>
+      )}
+
+      {/* Gesture quick guide */}
+      <div style={{ position: 'absolute', bottom: '30px', left: '50%', transform: 'translateX(-50%)', zIndex: 10, display: 'flex', gap: '12px', padding: '10px 16px', border: '1px solid rgba(255,215,0,0.22)', borderRadius: '999px', background: 'rgba(0,0,0,0.48)', color: 'rgba(255,230,170,0.82)', fontFamily: 'sans-serif', fontSize: '10px', letterSpacing: '1px', whiteSpace: 'nowrap', backdropFilter: 'blur(6px)' }}>
+        <span>🖐 SCATTER</span><span>✊ FORM</span><span>🤏 GRAB PHOTO</span><span>✌ FIREWORKS</span><span>🤟 HEARTS</span>
       </div>
 
       {/* UI - Buttons */}
