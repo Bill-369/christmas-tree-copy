@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import { MathUtils } from 'three';
 import * as random from 'maath/random';
 import { GestureRecognizer, FilesetResolver, DrawingUtils } from "@mediapipe/tasks-vision";
+import { getCameraFocusScale, getCameraFocusTransform } from './utils/photoFocus.js';
 
 // --- 动态生成照片列表 (top.jpg + 1.jpg 到 31.jpg) ---
 const TOTAL_NUMBERED_PHOTOS = 31;
@@ -194,29 +195,43 @@ const PhotoOrnaments = ({
     if (photoIndex >= 0) onPhotoSelect(photoIndex);
   }, [pinchPoint, camera, onPhotoSelect]);
 
+  const focusPosition = useMemo(() => new THREE.Vector3(), []);
+  const focusQuaternion = useMemo(() => new THREE.Quaternion(), []);
+
   useFrame((stateObj, delta) => {
     if (!groupRef.current) return;
     const isFormed = state === 'FORMED';
     const time = stateObj.clock.elapsedTime;
 
+    groupRef.current.updateMatrixWorld(true);
+    const focusDistance = 25;
+    const focusScale = camera instanceof THREE.PerspectiveCamera
+      ? getCameraFocusScale(camera, focusDistance, 0.52)
+      : 7.5;
+
     groupRef.current.children.forEach((group, i) => {
       const objData = data[i];
       const isSelected = selectedPhotoIndex === i;
-      const target = isSelected
-        ? new THREE.Vector3(0, 6, 28)
-        : (isFormed ? objData.targetPos : objData.chaosPos);
-
-      objData.currentPos.lerp(target, delta * (isSelected ? 4 : (isFormed ? 0.8 * objData.weight : 0.5)));
-      group.position.copy(objData.currentPos);
-
-      const targetScale = objData.scale * (isSelected ? 3.2 : 1);
-      group.scale.setScalar(MathUtils.damp(group.scale.x, targetScale, 5, delta));
 
       if (isSelected) {
-         group.rotation.x = MathUtils.damp(group.rotation.x, 0, 5, delta);
-         group.rotation.y = MathUtils.damp(group.rotation.y, 0, 5, delta);
-         group.rotation.z = MathUtils.damp(group.rotation.z, 0, 5, delta);
-      } else if (isFormed) {
+        // Recompute in camera space every frame so the photo remains at the true viewport centre
+        // even after OrbitControls or hand tracking moves the camera.
+        const focus = getCameraFocusTransform(camera, groupRef.current!, focusDistance);
+        focusPosition.copy(focus.position);
+        focusQuaternion.copy(focus.quaternion);
+        group.position.lerp(focusPosition, 1 - Math.exp(-7 * delta));
+        group.quaternion.slerp(focusQuaternion, 1 - Math.exp(-8 * delta));
+        const scale = MathUtils.damp(group.scale.x, focusScale, 7, delta);
+        group.scale.setScalar(scale);
+        return;
+      }
+
+      const target = isFormed ? objData.targetPos : objData.chaosPos;
+      objData.currentPos.lerp(target, delta * (isFormed ? 0.8 * objData.weight : 0.5));
+      group.position.copy(objData.currentPos);
+      group.scale.setScalar(MathUtils.damp(group.scale.x, objData.scale, 5, delta));
+
+      if (isFormed) {
          const targetLookPos = new THREE.Vector3(group.position.x * 2, group.position.y + 0.5, group.position.z * 2);
          group.lookAt(targetLookPos);
 
@@ -224,7 +239,6 @@ const PhotoOrnaments = ({
          const wobbleZ = Math.cos(time * objData.wobbleSpeed * 0.8 + objData.wobbleOffset) * 0.05;
          group.rotation.x += wobbleX;
          group.rotation.z += wobbleZ;
-
       } else {
          group.rotation.x += delta * objData.rotationSpeed.x;
          group.rotation.y += delta * objData.rotationSpeed.y;
@@ -451,9 +465,11 @@ const Experience = ({
   useFrame((_, delta) => {
     if (controlsRef.current) {
       const controls = controlsRef.current;
-      controls.setAzimuthalAngle(controls.getAzimuthalAngle() + rotationSpeed);
-      const targetPolar = MathUtils.clamp(Math.PI / 2 - 0.12 + tiltOffset, 0.65, 2.35);
-      controls.setPolarAngle(MathUtils.damp(controls.getPolarAngle(), targetPolar, 3, delta));
+      if (selectedPhotoIndex === null) {
+        controls.setAzimuthalAngle(controls.getAzimuthalAngle() + rotationSpeed);
+        const targetPolar = MathUtils.clamp(Math.PI / 2 - 0.12 + tiltOffset, 0.65, 2.35);
+        controls.setPolarAngle(MathUtils.damp(controls.getPolarAngle(), targetPolar, 3, delta));
+      }
       controls.update();
     }
   });
@@ -488,9 +504,16 @@ const Experience = ({
         <Sparkles count={600} scale={50} size={8} speed={0.4} opacity={0.4} color={CONFIG.colors.silver} />
       </group>
 
+      {selectedPhotoIndex !== null && (
+        <mesh position={[0, 0, -2]} renderOrder={2}>
+          <planeGeometry args={[200, 120]} />
+          <meshBasicMaterial color="#020100" transparent opacity={0.08} depthWrite={false} />
+        </mesh>
+      )}
+
       <EffectComposer>
-        <Bloom luminanceThreshold={0.8} luminanceSmoothing={0.1} intensity={1.5} radius={0.5} mipmapBlur />
-        <Vignette eskil={false} offset={0.1} darkness={1.2} />
+        <Bloom luminanceThreshold={0.8} luminanceSmoothing={0.1} intensity={selectedPhotoIndex === null ? 1.5 : 1.15} radius={0.5} mipmapBlur />
+        <Vignette eskil={false} offset={selectedPhotoIndex === null ? 0.1 : 0.28} darkness={selectedPhotoIndex === null ? 1.2 : 1.65} />
       </EffectComposer>
     </>
   );
@@ -676,12 +699,22 @@ export default function GrandTreeApp() {
   const [pinchPoint, setPinchPoint] = useState<{ x: number; y: number } | null>(null);
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState<number | null>(null);
   const [specialEffect, setSpecialEffect] = useState<'FIREWORKS' | 'HEARTS' | null>(null);
+  const isPhotoFocusMode = selectedPhotoIndex !== null;
 
   useEffect(() => {
     if (!specialEffect) return;
     const timer = window.setTimeout(() => setSpecialEffect(null), 1700);
     return () => window.clearTimeout(timer);
   }, [specialEffect]);
+
+  useEffect(() => {
+    if (!isPhotoFocusMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelectedPhotoIndex(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPhotoFocusMode]);
 
   return (
     <div style={{ width: '100vw', height: '100vh', backgroundColor: '#000', position: 'relative', overflow: 'hidden' }}>
@@ -708,8 +741,25 @@ export default function GrandTreeApp() {
       />
       <GestureEffectOverlay type={specialEffect} />
 
+      {isPhotoFocusMode && (
+        <>
+          <div aria-hidden="true" style={{
+            position: 'absolute', inset: 0, zIndex: 3, pointerEvents: 'none',
+            background: 'radial-gradient(ellipse 25% 38% at 50% 49%, rgba(0,0,0,0) 0%, rgba(0,0,0,0.10) 48%, rgba(0,0,0,0.72) 100%)',
+            transition: 'background 500ms ease'
+          }} />
+          <div aria-hidden="true" style={{
+            position: 'absolute', left: '50%', top: '49%', transform: 'translate(-50%, -50%)',
+            width: 'min(34vw, 470px)', height: 'min(57vh, 660px)', zIndex: 4,
+            border: '1px solid rgba(232,190,102,0.26)', borderRadius: '5px',
+            boxShadow: '0 0 42px rgba(218,165,72,0.10), inset 0 0 30px rgba(218,165,72,0.035)',
+            pointerEvents: 'none', transition: 'all 650ms cubic-bezier(.2,.75,.2,1)'
+          }} />
+        </>
+      )}
+
       {/* UI - Stats */}
-      <div style={{ position: 'absolute', bottom: '30px', left: '40px', color: '#888', zIndex: 10, fontFamily: 'sans-serif', userSelect: 'none' }}>
+      <div style={{ position: 'absolute', bottom: '30px', left: '40px', color: '#888', zIndex: 10, fontFamily: 'sans-serif', userSelect: 'none', opacity: isPhotoFocusMode ? 0.12 : 1, transition: 'opacity 500ms ease' }}>
         <div style={{ marginBottom: '15px' }}>
           <p style={{ fontSize: '10px', letterSpacing: '2px', textTransform: 'uppercase', marginBottom: '4px' }}>Memories</p>
           <p style={{ fontSize: '24px', color: '#FFD700', fontWeight: 'bold', margin: 0 }}>
@@ -725,14 +775,27 @@ export default function GrandTreeApp() {
       </div>
 
       {selectedPhotoIndex !== null && (
-        <div style={{ position: 'absolute', top: '58px', left: '50%', transform: 'translateX(-50%)', zIndex: 12, display: 'flex', alignItems: 'center', gap: '14px', padding: '10px 16px', color: '#FFD700', background: 'rgba(0,0,0,0.72)', border: '1px solid rgba(255,215,0,0.55)', borderRadius: '999px', fontFamily: 'sans-serif', fontSize: '11px', letterSpacing: '1.5px', backdropFilter: 'blur(8px)' }}>
-          <span>MEMORY #{selectedPhotoIndex + 1} IN FOCUS</span>
-          <button onClick={() => setSelectedPhotoIndex(null)} style={{ border: '1px solid rgba(255,215,0,0.5)', borderRadius: '999px', padding: '6px 10px', color: '#FFD700', background: 'transparent', cursor: 'pointer' }}>RELEASE PHOTO ✕</button>
+        <div style={{
+          position: 'absolute', top: '34px', left: '50%', transform: 'translateX(-50%)', zIndex: 12,
+          display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '9px',
+          padding: '15px 24px', color: '#E8C77E', background: 'linear-gradient(135deg, rgba(12,10,7,0.88), rgba(0,0,0,0.72))',
+          border: '1px solid rgba(218,178,99,0.38)', borderRadius: '3px',
+          boxShadow: '0 12px 44px rgba(0,0,0,0.42)', backdropFilter: 'blur(16px)',
+          fontFamily: 'Georgia, serif', textAlign: 'center'
+        }}>
+          <span style={{ fontSize: '9px', letterSpacing: '4px', color: 'rgba(232,199,126,0.68)' }}>A MOMENT TO KEEP</span>
+          <span style={{ fontSize: '15px', letterSpacing: '2px' }}>MEMORY Nº {String(selectedPhotoIndex + 1).padStart(2, '0')}</span>
+          <span style={{ width: '34px', height: '1px', background: 'rgba(218,178,99,0.5)' }} />
+          <button onClick={() => setSelectedPhotoIndex(null)} style={{
+            marginTop: '2px', border: '1px solid rgba(218,178,99,0.55)', borderRadius: '2px',
+            padding: '9px 15px', color: '#E8C77E', background: 'rgba(218,178,99,0.07)',
+            cursor: 'pointer', fontSize: '9px', letterSpacing: '2px', fontFamily: 'Arial, sans-serif'
+          }}>RELEASE MEMORY · ESC</button>
         </div>
       )}
 
       {/* Gesture quick guide */}
-      <div style={{ position: 'absolute', bottom: '30px', left: '50%', transform: 'translateX(-50%)', zIndex: 10, display: 'flex', gap: '12px', padding: '10px 16px', border: '1px solid rgba(255,215,0,0.22)', borderRadius: '999px', background: 'rgba(0,0,0,0.48)', color: 'rgba(255,230,170,0.82)', fontFamily: 'sans-serif', fontSize: '10px', letterSpacing: '1px', whiteSpace: 'nowrap', backdropFilter: 'blur(6px)' }}>
+      <div style={{ position: 'absolute', bottom: '30px', left: '50%', transform: 'translateX(-50%)', zIndex: 10, display: 'flex', gap: '12px', padding: '10px 16px', border: '1px solid rgba(255,215,0,0.22)', borderRadius: '999px', background: 'rgba(0,0,0,0.48)', color: 'rgba(255,230,170,0.82)', fontFamily: 'sans-serif', fontSize: '10px', letterSpacing: '1px', whiteSpace: 'nowrap', backdropFilter: 'blur(6px)', opacity: isPhotoFocusMode ? 0.12 : 1, transition: 'opacity 500ms ease' }}>
         <span>🖐 SCATTER</span><span>✊ FORM</span><span>🤏 GRAB PHOTO</span><span>✌ FIREWORKS</span><span>🤟 HEARTS</span>
       </div>
 
