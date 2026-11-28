@@ -70,3 +70,17 @@ const TOTAL_NUMBERED_PHOTOS = 31; // <--- 修改这个数字！
 MIT License. Feel free to use and modify for your own holiday celebrations!
 ### Merry Christmas! 🎄✨
 
+## ✋ 扩展手势交互（feat/gesture-interactions）
+
+在原有张开手掌散开、握拳聚合和左右移动旋转的基础上，此功能分支增加：
+
+- **🤏 拇指与食指捏合**：在摄像头指向的位置尝试选中一张拍立得照片，照片会移动到画面前方并放大；可点击顶部的 RELEASE PHOTO 取消选中。
+- **✌️ Victory（比耶）**：触发金色星光烟花动画。
+- **🤟 ILoveYou（爱你手势）**：触发爱心粒子动画。
+- **👋 上下移动手掌**：平滑调整相机俯仰角。
+
+说明：
+- 手势名称来自 MediaPipe Gesture Recognizer 的分类结果；不同光线、摄像头角度和手势稳定度会影响识别。
+- 捏合使用手掌尺度归一化的拇指尖—食指尖距离阈值，并在捏合开始时进行一次照片射线拾取。
+- 当前功能是本地前端交互，不上传摄像头画面。
+- 此分支尚未在用户电脑环境完成构建和摄像头实测，请先运行 `npm run build`，再运行 `npm run dev` 验证。
